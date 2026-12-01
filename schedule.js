@@ -1,5 +1,19 @@
+import { cleanChapterTitle } from './chapter-title.js';
 // 按每日字数上限，为每一章计算定时发布日期时间
 export function computeSchedule(book, cfg) {
+  if (cfg.publishMode !== 'scheduled') {
+    const startChapter = Math.max(1, Number(cfg.startChapter || 1));
+    const date = fmtDate(new Date());
+    let chapterIndex = 0;
+    return book.volumes.flatMap((vol) => vol.chapters.map((ch) => ({
+      chapterIndex: chapterIndex++, volume: vol.name, title: cleanChapterTitle(ch.title),
+      sourceFile: ch.sourceFile, chars: ch.chars,
+      publishMode: 'immediate', date, time: '', dayOffset: 0,
+    }))).filter((ch) => {
+      const digits = ch.title.match(/第\s*([0-9０-９]+)/)?.[1];
+      return !digits || Number(digits.replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0xfee0))) >= startChapter;
+    });
+  }
   const dailyLimit = cfg.dailyWordLimit;
   const maxPerDay = Math.max(1, Number(cfg.dailyChapterLimit || 3));
   const startChapter = Math.max(1, Number(cfg.startChapter || 1));
@@ -41,9 +55,10 @@ export function computeSchedule(book, cfg) {
       }
 
       schedule.push({
+        publishMode: 'scheduled',
         chapterIndex,
         volume: vol.name,
-        title: ch.title,
+        title: cleanChapterTitle(ch.title),
         sourceFile: ch.sourceFile,
         chars: ch.chars,
         date: fmtDate(t),

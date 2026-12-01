@@ -213,6 +213,7 @@ export function parseNovel(sourcePath, opts = {}) {
 export const DEFAULT_CONFIG = Object.freeze({
   novelFile: '',
   uploadUrl: '',
+  publishMode: 'immediate',
   dailyWordLimit: 10000,
   startDate: '',
   dailyPublishTime: '07:00',

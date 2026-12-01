@@ -14,13 +14,14 @@
   <main>
     <section class="rail" aria-label="使用流程">
       <div class="rail-step active" data-step="source"><span>01</span><b>章节</b></div><div class="rail-line"></div>
-      <div class="rail-step" data-step="schedule"><span>02</span><b>排期</b></div><div class="rail-line"></div>
+      <div class="rail-step" data-step="schedule"><span>02</span><b>发布清单</b></div><div class="rail-line"></div>
       <div class="rail-step" data-step="page"><span>03</span><b>页面</b></div>
     </section>
     <section id="sourceView" class="view active">
       <div class="section-heading"><div><span class="kicker">SOURCE</span><h2>先把正文放进来</h2></div><span id="chapterCount" class="count-pill">0 章</span></div>
       <div class="dropzone"><span class="drop-icon">↗</span><strong>选择 TXT 文件或正文目录</strong><small>目录由本地助手扫描，避免 Chrome 直接读取目录导致崩溃。</small><div class="source-buttons"><button id="directoryButton" type="button">选择正文目录</button><label for="novelFiles">选择 TXT<input id="novelFiles" type="file" accept=".txt,text/plain" multiple></label></div></div>
       <div class="mini-grid">
+        <label>发布方式<select id="publishMode"><option value="immediate">当天直接提交</option><option value="scheduled">定时发布</option></select></label>
         <label>每日字数上限<input id="dailyWordLimit" type="number" min="1" value="10000"></label>
         <label>每日最多几章<input id="dailyChapterLimit" type="number" min="1" max="20" value="3"></label>
         <label>从第几章开始<input id="startChapter" type="number" min="1" value="1"></label>
@@ -30,12 +31,12 @@
       <button id="cancelButton" class="button secondary" type="button" hidden>停止读取</button><p id="sourceStatus" class="status-line">还没有选择正文。</p><div id="chapterPreview" class="preview-list"></div>
     </section>
     <section id="scheduleView" class="view">
-      <div class="section-heading"><div><span class="kicker">SCHEDULE</span><h2>发布节奏</h2></div><span id="dayCount" class="count-pill">0 天</span></div>
-      <div id="scheduleSummary" class="summary-card empty">解析章节后，这里会出现排期。</div><div id="scheduleList" class="schedule-list"></div><button id="scheduleButton" class="button primary" type="button">重新生成排期</button>
+      <div class="section-heading"><div><span class="kicker">SCHEDULE</span><h2>发布清单</h2></div><span id="dayCount" class="count-pill">0 天</span></div>
+      <div id="scheduleSummary" class="summary-card empty">解析章节后，这里会出现发布清单。</div><div id="scheduleList" class="schedule-list"></div><button id="scheduleButton" class="button primary" type="button">更新发布清单</button>
     </section>
     <section id="pageView" class="view">
       <div class="section-heading"><div><span class="kicker">PAGE BRIDGE</span><h2>连接当前页面</h2></div><span id="pageBadge" class="count-pill">未连接</span></div>
-      <div id="pageInfo" class="page-card empty">打开番茄作者后台的章节编辑页，然后点击下面的按钮。</div><button id="inspectButton" class="button secondary" type="button">识别当前页面</button><button id="fillButton" class="button primary" type="button" disabled>填写下一章</button><p class="hint">扩展只负责填写，不会替你点击发布。请检查标题、正文和定时日期后再提交。</p><details class="debug-details"><summary>页面识别详情</summary><pre id="debugOutput"></pre></details>
+      <div id="pageInfo" class="page-card empty">打开番茄作者后台的章节编辑页，然后点击下面的按钮。</div><button id="inspectButton" class="button secondary" type="button">识别当前页面</button><button id="fillButton" class="button primary" type="button" disabled>填写下一章</button><p class="hint">扩展只负责填写，不会替你点击发布。请检查标题和正文，在发布设置中点击“确认提交”；当天直接提交无需设置日期时间。</p><details class="debug-details"><summary>页面识别详情</summary><pre id="debugOutput"></pre></details>
     </section>
   </main>
   <footer><button id="prevButton" class="text-button" type="button">← 上一步</button><span id="footerStatus">本地模式</span><button id="nextButton" class="text-button" type="button">下一步 →</button></footer>

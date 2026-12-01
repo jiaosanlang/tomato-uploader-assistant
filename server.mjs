@@ -1,3 +1,4 @@
+import { getBookProgress, markScheduleProgress } from './progress.js';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -217,12 +218,12 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/schedule' && req.method === 'POST') {
       const cfg = normalizeConfig(await readBody(req));
       const book = parseNovel(cfg.novelFile, { stripMetaLines: cfg.stripMetaLines });
-      const schedule = computeSchedule(book, cfg);
+      const schedule = markScheduleProgress(computeSchedule(book, cfg), getBookProgress(loadState(), cfg));
       fs.writeFileSync(path.join(__dirname, 'schedule.json'), JSON.stringify(schedule, null, 2), 'utf8');
-      return sendJson(res, 200, { schedule, summary: scheduleSummary(schedule) });
+      return sendJson(res, 200, { schedule, summary: scheduleSummary(schedule), nextChapter: schedule.find((item) => item.status === 'pending') || null });
     }
     if (p === '/api/state') {
-      return sendJson(res, 200, loadState());
+      return sendJson(res, 200, getBookProgress(loadState(), loadConfig()));
     }
     if (p === '/api/status') {
       return sendJson(res, 200, { ...engine.progress, running: engine.running });

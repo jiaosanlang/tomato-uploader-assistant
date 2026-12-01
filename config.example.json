@@ -1,6 +1,7 @@
 {
   "novelFile": "",
   "uploadUrl": "",
+  "publishMode": "immediate",
   "dailyWordLimit": 10000,
   "startDate": "",
   "dailyPublishTime": "07:00",

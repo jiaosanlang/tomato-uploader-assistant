@@ -6,7 +6,10 @@
   "description": "本地运行的番茄小说章节上传助手，支持 TXT 解析、发布排期和断点续传",
   "scripts": {
     "start": "node server.mjs",
-    "check": "node --check server.mjs && node --check engine.mjs && node --check parse.js && node --check schedule.js && node --check web/app.js && node --check extension/background.js && node --check extension/content.js && node --check extension/sidepanel.js && node --check scripts/check-extension-safety.mjs",
+    "check": "node --check server.mjs && node --check engine.mjs && node --check parse.js && node --check schedule.js && node --check progress.js && node --check chapter-title.js && node --check web/app.js && node --check extension/background.js && node --check extension/content.js && node --check extension/sidepanel.js && node --check scripts/check-extension-safety.mjs",
+    "check:book-progress": "node scripts/check-book-progress.mjs",
+    "check:chapter-entry": "node scripts/check-chapter-entry.mjs",
+    "check:publish-modes": "node scripts/check-publish-modes.mjs",
     "check:extension-safety": "node scripts/check-extension-safety.mjs"
   },
   "repository": {

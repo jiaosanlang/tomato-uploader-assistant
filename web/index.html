@@ -3,18 +3,18 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>番茄定时上传助手</title>
+<title>番茄上传助手</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header>
-  <h1>📚 番茄定时上传助手</h1>
+  <h1>📚 番茄上传助手</h1>
   <span id="conn">连接中…</span>
 </header>
 <nav>
   <button data-tab="tab-config" class="active">设置</button>
   <button data-tab="tab-parse">解析</button>
-  <button data-tab="tab-schedule">排期</button>
+  <button data-tab="tab-schedule">发布清单</button>
   <button data-tab="tab-upload">上传</button>
 </nav>
 <main>
@@ -34,9 +34,10 @@
           <p class="muted source-help">分章模式按文件名中的数字顺序读取，如 第2章 会排在第10章之前；正文下的子文件夹会作为分卷。</p>
         </div>
         <div class="field" style="grid-column: 1 / -1;">
-          <label>上传页网址（新建章节页）</label>
-          <input type="text" id="uploadUrl" placeholder="https://.../createChapter">
+          <label>番茄作品网址（章节管理页或章节编辑页）</label>
+          <input type="text" id="uploadUrl" placeholder="粘贴该作品的章节管理页网址">
         </div>
+        <div class="field"><label for="publishMode">发布方式</label><select id="publishMode"><option value="immediate">当天直接提交</option><option value="scheduled">定时发布</option></select></div>
         <div class="field"><label>每日字数上限</label><input type="number" id="dailyWordLimit" min="1"></div>
         <div class="field"><label>从第几章开始上传</label><input type="number" id="startChapter" min="1" placeholder="例如 61"></div>
         <div class="field"><label>每天最多发布几章</label><input type="number" id="dailyChapterLimit" min="1" max="20" placeholder="例如 3"></div>
@@ -69,7 +70,7 @@
         <span class="muted" id="inspectLoading"></span>
       </div>
       <pre id="inspectResult" style="background:#1e2229;color:#d7dae0;font-size:12px;padding:12px;border-radius:8px;max-height:360px;overflow:auto;margin-top:10px;white-space:pre-wrap;display:none;"></pre>
-      <p class="note">请先点击“登录”完成登录，再点击“识别上传页元素”确认页面可访问。上传时会按照生成的排期自动填写每章标题、正文和发布时间。</p>
+      <p class="note">请先点击“登录”完成登录，再点击“识别上传页元素”确认页面可访问。上传时会自动填写标题和正文；当天直接提交模式无需设置发布时间。</p>
     </div>
   </section>
 
@@ -86,9 +87,9 @@
   <!-- 排期 -->
   <section id="tab-schedule" class="tab">
     <div class="card">
-      <h2>生成发布排期</h2>
-      <p class="muted">规则：从指定章节开始，按“每天最多发布几章”和每日字数上限排期。每天从“每日发布时间点”起，按“章间隔”依次排列。</p>
-      <div class="btns"><button class="btn" id="btnSchedule">生成排期</button></div>
+      <h2>生成发布清单</h2>
+      <p class="muted">默认当天直接提交，无需填写日期时间。选择定时发布时，才按每日章数、字数和时间排期。</p>
+      <div class="btns"><button class="btn" id="btnSchedule">生成清单</button></div>
       <div id="scheduleSummary"></div>
       <div id="scheduleList"></div>
     </div>

@@ -1,7 +1,8 @@
 const $ = (id) => document.getElementById(id);
-const cfgFields = ['novelFile', 'uploadUrl', 'dailyWordLimit', 'startDate', 'dailyPublishTime',
+const cfgFields = ['publishMode', 'novelFile', 'uploadUrl', 'dailyWordLimit', 'startDate', 'dailyPublishTime',
   'chapterIntervalMinutes', 'dailyChapterLimit', 'startChapter', 'uploadDelaySeconds', 'stripMetaLines', 'headless'];
 const selFields = [];
+const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 async function api(path, method = 'GET', body) {
   const opt = { method, headers: {} };
@@ -25,9 +26,22 @@ function fillForm(cfg) {
     const el = $(f);
     if (el.type === 'checkbox') el.checked = !!cfg[f]; else el.value = cfg[f] ?? '';
   }
+  $('publishMode').value = cfg.publishMode === 'scheduled' ? 'scheduled' : 'immediate';
+  updatePublishMode();
   for (const s of selFields) $(`sel_${s}`).value = (cfg.selectors && cfg.selectors[s]) || '';
 }
 
+function updatePublishMode() {
+  const scheduled = $('publishMode').value === 'scheduled';
+  for (const id of ['dailyWordLimit', 'dailyChapterLimit', 'startDate', 'dailyPublishTime', 'chapterIntervalMinutes']) {
+    $(id).closest('.field').hidden = !scheduled;
+    $(id).disabled = !scheduled;
+  }
+  $('scheduleSummary').textContent = '';
+  $('scheduleList').textContent = '';
+}
+$('publishMode').addEventListener('change', updatePublishMode);
+updatePublishMode();
 // 页签切换
 document.querySelectorAll('nav button').forEach((b) => {
   b.onclick = () => {
@@ -119,10 +133,11 @@ $('btnSchedule').onclick = async () => {
   if (res.error) { $('scheduleSummary').textContent = '排期失败：' + res.error; return; }
   let s = `<div class="scroll"><table><tr><th>日期</th><th>章数</th><th>字数</th></tr>`;
   for (const d of res.summary) s += `<tr><td>${d.date}</td><td>${d.count}</td><td>${d.words}</td></tr>`;
-  s += `</table></div><p class="note">共 ${res.schedule.length} 章，跨 ${res.summary.length} 天。超出每日上限的章节会自动顺延到次日。</p>`;
+  s += `</table></div><p class="note">共 ${res.schedule.length} 章，${$('publishMode').value === 'scheduled' ? `跨 ${res.summary.length} 天。超出每日上限的章节会自动顺延到次日。` : '按顺序直接提交，无需定时；本次仍只上传一章。'}</p>`;
+  s += `<p class="note">本次将上传：${res.nextChapter ? escapeHtml(res.nextChapter.title) : '没有待上传章节'}。完成和跳过状态仅属于当前作品。</p>`;
   $('scheduleSummary').innerHTML = s;
-  let l = `<div class="scroll" style="margin-top:12px;"><table><tr><th>日期</th><th>时间</th><th>章节</th><th>字数</th></tr>`;
-  for (const c of res.schedule) l += `<tr><td>${c.date}</td><td>${c.time}</td><td>${c.title}</td><td>${c.chars}</td></tr>`;
+  let l = `<div class="scroll" style="margin-top:12px;"><table><tr><th>日期</th><th>时间</th><th>章节</th><th>字数</th><th>状态</th></tr>`;
+  for (const c of res.schedule) l += `<tr><td>${c.date}</td><td>${c.publishMode === 'immediate' ? '直接提交' : c.time}</td><td>${escapeHtml(c.title)}</td><td>${c.chars}</td><td>${({ pending: '待上传', completed: '已提交', skipped: '已跳过' })[c.status] || '待上传'}</td></tr>`;
   l += `</table></div>`;
   $('scheduleList').innerHTML = l;
 };

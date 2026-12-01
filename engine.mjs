@@ -1,3 +1,5 @@
+import { cleanChapterTitle } from './chapter-title.js';
+import { getBookProgress, markScheduleProgress } from './progress.js';
 import { EventEmitter } from 'node:events';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -9,6 +11,7 @@ import { computeSchedule } from './schedule.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const stateFile = path.join(__dirname, 'state.json');
+const PUBLISH_WAIT_MS = 60000;
 
 function findBundledChromium() {
   const browserRoot = path.join(__dirname, 'browsers');
@@ -23,7 +26,7 @@ function findBundledChromium() {
 const bundledChromium = findBundledChromium();
 
 function splitChapterTitle(fullTitle) {
-  const match = String(fullTitle || '').trim().match(/^第\s*([0-9０-９]+)\s*[章节回]\s*(.*)$/);
+  const match = cleanChapterTitle(fullTitle).match(/^第\s*([0-9０-９]+)\s*[章节回]\s*(.*)$/);
   if (!match) return { number: '', title: String(fullTitle || '').trim() };
   const number = match[1].replace(/[０-９]/g, (digit) => String.fromCharCode(digit.charCodeAt(0) - 0xfee0));
   return { number: String(Number(number)), title: match[2].trim() || String(fullTitle || '').trim() };
@@ -276,9 +279,21 @@ export class UploadEngine extends EventEmitter {
     return actual;
   }
 
+  async clickPublishNext(page) {
+    const next = page.locator('button.publish-button:visible').first();
+    this.log('正在等待“下一步”可点击（最多 60 秒）…');
+    try {
+      // Playwright 会等按钮可见、已启用、位置稳定且未被遮挡。
+      await next.click({ timeout: PUBLISH_WAIT_MS });
+    } catch (error) {
+      if (error.name !== 'TimeoutError') throw error;
+      throw new Error('等待“下一步”可点击超时（60 秒），请检查番茄编辑页的校验提示。');
+    }
+  }
+
   async configurePublishDialog(page, schedule, { confirmPublish = true } = {}) {
     const dialogs = page.locator('[role="dialog"]:visible, .arco-modal:visible');
-    const deadline = Date.now() + 30000;
+    const deadline = Date.now() + PUBLISH_WAIT_MS;
     let dialog = null;
 
     // 点击下一步后依次处理：错别字提示 -> 仅基础检测 -> 发布设置。
@@ -304,60 +319,90 @@ export class UploadEngine extends EventEmitter {
       }
       await page.waitForTimeout(250);
     }
-    if (!dialog) throw new Error('点击下一步后，30 秒内没有进入发布设置。');
+    if (!dialog) throw new Error('点击“下一步”后，60 秒内没有进入发布设置。');
 
-    // 发布设置中保持“使用 AI”为开启状态。
-    const useAi = dialog.getByText('是', { exact: true }).last();
-    if (await useAi.count()) await useAi.click();
-
-    const scheduleSwitch = dialog.locator('button.arco-switch').last();
-    if (await scheduleSwitch.count()) {
-      const checked = await scheduleSwitch.evaluate((el) =>
-        el.classList.contains('arco-switch-checked') || el.getAttribute('aria-checked') === 'true');
-      if (!checked) await scheduleSwitch.click();
-    }
-    await page.waitForTimeout(300);
-
-    const visibleInputs = dialog.locator('input:visible');
-    const count = await visibleInputs.count();
-    let dateInput = null;
-    let timeInput = null;
-    for (let index = 0; index < count; index++) {
-      const input = visibleInputs.nth(index);
-      const info = await input.evaluate((el) => ({
-        type: el.type,
-        placeholder: el.placeholder || '',
-        value: el.value || '',
-        outer: el.outerHTML,
-        parent: (el.parentElement?.parentElement?.textContent || '').trim(),
-      }));
-      const haystack = `${info.placeholder} ${info.value} ${info.outer} ${info.parent}`;
-      if (!dateInput && (info.type === 'date' || /^\d{4}-\d{2}-\d{2}$/.test(info.value) || /YYYY/i.test(haystack))) dateInput = input;
-      if (!timeInput && (info.type === 'time' || /^\d{2}:\d{2}$/.test(info.value) || /HH/i.test(haystack))) timeInput = input;
-    }
-    if ((!dateInput || !timeInput) && count >= 3) {
-      dateInput ||= visibleInputs.nth(count - 3);
-      timeInput ||= visibleInputs.nth(count - 2);
-    }
-    if (!dateInput || !timeInput) {
-      throw new Error('已进入发布设置，但没有识别到定时日期/时间输入框。');
-    }
-    await this.setDatePickerValue(page, dateInput, schedule.date);
-    await this.setInputValue(timeInput, schedule.time, '定时时间');
-    // 等待一次组件重绘，再检查一遍，防止只改到输入框表面值。
-    await page.waitForTimeout(1000);
-    const actualDate = await dateInput.inputValue();
-    const actualTime = await timeInput.inputValue();
-    if (!actualDate.includes(schedule.date) || !actualTime.includes(schedule.time)) {
-      throw new Error(`定时时间填写失败：期望 ${schedule.date} ${schedule.time}，实际 ${actualDate} ${actualTime}`);
+    if (await dialog.getByText(/是否使用\s*AI/i).count()) {
+      const noAi = dialog.getByRole('radio', { name: '否', exact: true });
+      try {
+        if (!(await noAi.isChecked({ timeout: 5000 }))) {
+          // 点击选项文字，兼容把原生单选框隐藏的自定义样式。
+          await dialog.getByText('否', { exact: true }).click({ timeout: 5000 });
+          await noAi.and(dialog.locator(':checked, [aria-checked="true"]'))
+            .waitFor({ state: 'attached', timeout: 5000 });
+        }
+      } catch {
+        throw new Error('未能确认“是否使用 AI”已选为“否”，已停止提交。');
+      }
     }
 
-    if (!confirmPublish) {
-      return { date: actualDate, time: actualTime };
+    const scheduled = schedule.publishMode === 'scheduled';
+    const scheduleSwitch = dialog.getByRole('switch', { name: /定时/ }).or(
+      dialog.getByText('定时发布', { exact: true })
+        .locator('xpath=ancestor::*[.//button[contains(@class, "arco-switch")]][1]')
+        .locator('button.arco-switch')
+    ).last();
+    if (!scheduled) {
+      if (await scheduleSwitch.count()) {
+        const checked = await scheduleSwitch.evaluate((el) =>
+          el.classList.contains('arco-switch-checked') || el.getAttribute('aria-checked') === 'true');
+        if (checked) await scheduleSwitch.click();
+        if (await scheduleSwitch.evaluate((el) => el.classList.contains('arco-switch-checked') || el.getAttribute('aria-checked') === 'true')) {
+          throw new Error('未能关闭定时发布，请检查发布设置。');
+        }
+      }
+      const timingInputs = dialog.locator('input:visible');
+      const timingActive = await timingInputs.evaluateAll((inputs) => inputs.some((el) =>
+        !el.disabled && (['date', 'time'].includes(el.type) || /YYYY|HH:mm/i.test(el.placeholder) || /^\d{4}-\d{2}-\d{2}$/.test(el.value) || /^\d{2}:\d{2}$/.test(el.value))));
+      if (timingActive) throw new Error('页面仍显示定时输入框，无法确认直接提交模式，请关闭定时发布后重试。');
+      if (!confirmPublish) return { publishMode: 'immediate', date: '', time: '' };
+    } else {
+
+      if (await scheduleSwitch.count()) {
+        const checked = await scheduleSwitch.evaluate((el) =>
+          el.classList.contains('arco-switch-checked') || el.getAttribute('aria-checked') === 'true');
+        if (!checked) await scheduleSwitch.click();
+      }
+      await page.waitForTimeout(300);
+
+      const visibleInputs = dialog.locator('input:visible');
+      const count = await visibleInputs.count();
+      let dateInput = null;
+      let timeInput = null;
+      for (let index = 0; index < count; index++) {
+        const input = visibleInputs.nth(index);
+        const info = await input.evaluate((el) => ({
+          type: el.type,
+          placeholder: el.placeholder || '',
+          value: el.value || '',
+          outer: el.outerHTML,
+          parent: (el.parentElement?.parentElement?.textContent || '').trim(),
+        }));
+        const haystack = `${info.placeholder} ${info.value} ${info.outer} ${info.parent}`;
+        if (!dateInput && (info.type === 'date' || /^\d{4}-\d{2}-\d{2}$/.test(info.value) || /YYYY/i.test(haystack))) dateInput = input;
+        if (!timeInput && (info.type === 'time' || /^\d{2}:\d{2}$/.test(info.value) || /HH/i.test(haystack))) timeInput = input;
+      }
+      if ((!dateInput || !timeInput) && count >= 3) {
+        dateInput ||= visibleInputs.nth(count - 3);
+        timeInput ||= visibleInputs.nth(count - 2);
+      }
+      if (!dateInput || !timeInput) {
+        throw new Error('已进入发布设置，但没有识别到定时日期/时间输入框。');
+      }
+      await this.setDatePickerValue(page, dateInput, schedule.date);
+      await this.setInputValue(timeInput, schedule.time, '定时时间');
+      // 等待一次组件重绘，再检查一遍，防止只改到输入框表面值。
+      await page.waitForTimeout(1000);
+      const actualDate = await dateInput.inputValue();
+      const actualTime = await timeInput.inputValue();
+      if (!actualDate.includes(schedule.date) || !actualTime.includes(schedule.time)) {
+        throw new Error(`定时时间填写失败：期望 ${schedule.date} ${schedule.time}，实际 ${actualDate} ${actualTime}`);
+      }
+
+      if (!confirmPublish) return { publishMode: 'scheduled', date: actualDate, time: actualTime };
     }
 
-    const confirm = dialog.locator('button:visible').last();
-    await confirm.waitFor({ state: 'visible', timeout: 15000 });
+    const confirm = dialog.getByRole('button', { name: /^(确认提交|确认发布|确定发布|发布)$/ }).last();
+    await confirm.click({ trial: true, timeout: PUBLISH_WAIT_MS });
 
     // 必须等到番茄服务器实际收到章节提交请求，不能只以弹窗关闭作为成功依据。
     const expectedTitle = splitChapterTitle(schedule.title).title;
@@ -368,15 +413,15 @@ export class UploadEngine extends EventEmitter {
       if (/track|report|monitor|collect|analytics|log\/web/i.test(url)) return false;
       const body = request.postData() || '';
       return body.includes(expectedTitle) || /publish|chapter|content|creation|submit/i.test(url);
-    }, { timeout: 15000 }).catch(() => null);
+    }, { timeout: PUBLISH_WAIT_MS }).catch(() => null);
 
-    await confirm.click();
-    await dialog.waitFor({ state: 'hidden', timeout: 20000 });
-    await page.waitForTimeout(1200);
+    this.log('已准备提交，正在等待番茄回执和弹窗关闭（最多 60 秒）…');
+    await confirm.click({ timeout: PUBLISH_WAIT_MS });
+    const dialogClosed = dialog.waitFor({ state: 'hidden', timeout: PUBLISH_WAIT_MS }).then(() => true, () => false);
 
     const submissionResponse = await submissionResponsePromise;
     if (!submissionResponse) {
-      throw new Error(`第${splitChapterTitle(schedule.title).number}章确认发布后，未检测到服务器提交请求，不能记为成功`);
+      throw new Error(`第${splitChapterTitle(schedule.title).number}章提交后 60 秒未收到回执，请先在章节管理核对是否已提交，再决定是否重试。`);
     }
     if (!submissionResponse.ok()) {
       throw new Error(`章节提交接口返回 HTTP ${submissionResponse.status()}，不能记为成功`);
@@ -386,6 +431,8 @@ export class UploadEngine extends EventEmitter {
       throw new Error(`章节提交接口返回失败：${submissionResult.message || submissionResult.msg || '未知原因'}`);
     }
 
+    const closed = await dialogClosed;
+    if (closed && !page.isClosed()) await page.waitForTimeout(1200);
     // 发布接口拒绝提交时弹窗仍可能关闭，必须在记录进度前识别错误提示。
     const notices = await page.locator([
       '.arco-message:visible',
@@ -397,6 +444,7 @@ export class UploadEngine extends EventEmitter {
     const publishError = notices.map((text) => text.trim()).find((text) =>
       /超出|失败|错误|异常|未成功|上限/.test(text));
     if (publishError) throw new Error(`发布失败：${publishError}`);
+    if (!closed) throw new Error('已收到提交回执，但发布设置弹窗 60 秒后仍未关闭，请先在章节管理核对是否已提交，再决定是否重试。');
 
     return {
       submissionAccepted: true,
@@ -416,45 +464,90 @@ export class UploadEngine extends EventEmitter {
   }
 
   async openFreshChapterPage(ctx, cfg, { inspectOnly = false } = {}) {
-    const managerPage = await ctx.newPage();
-    await managerPage.goto(cfg.uploadUrl, { waitUntil: 'domcontentloaded' });
-    await managerPage.locator('input[placeholder="请输入标题"]').first()
-      .waitFor({ state: 'visible', timeout: 20000 });
-    await managerPage.waitForTimeout(1200);
-    await this.dismissInfoDialogs(managerPage);
-
-    // 配置中的 publish/{itemId} 是“编辑已有章节”地址。读取书名与 bookId，
-    // 直接进入稳定的章节管理路由，再点击真正的“新建章节”。
-    const bookName = (await managerPage.locator('.publish-maintain-volume .font1 span').first()
-      .innerText().catch(() => '')).trim();
+    const loadTimeout = 60000;
     const upload = new URL(cfg.uploadUrl);
-    const routeMatch = upload.pathname.match(/\/main\/writer\/([^/]+)\/publish(?:\/|$)/);
-    const bookId = routeMatch?.[1] || '';
-    if (!bookId || !bookName) {
-      await managerPage.close().catch(() => {});
-      throw new Error('无法从上传页识别书籍 ID 或书名，不能安全进入章节管理页');
+    const managerRoute = upload.pathname.match(/^\/main\/writer\/chapter-manage\/([^/&?]+)/);
+    const editorRoute = upload.pathname.match(/^\/main\/writer\/([^/]+)\/publish(?:\/|$)/);
+    const bookId = managerRoute?.[1] || editorRoute?.[1];
+    if (!bookId) throw new Error('请填写番茄作品的章节管理页或章节编辑页网址。');
+    if (managerRoute) {
+      // type=2 是草稿箱，只有“新建草稿”；上传必须从章节管理新建。
+      upload.searchParams.set('type', '1');
+      upload.hash = '';
     }
-    this.chapterManagerUrl = `${upload.origin}/main/writer/chapter-manage/${bookId}&${encodeURIComponent(bookName)}?type=1`;
-    await managerPage.goto(this.chapterManagerUrl, { waitUntil: 'domcontentloaded' });
-    const createButton = managerPage.getByRole('button', { name: /^新建章节$/ }).first();
-    await createButton.waitFor({ state: 'visible', timeout: 20000 });
+    const managerPage = await ctx.newPage();
+    await managerPage.goto(upload.href, { waitUntil: 'domcontentloaded', timeout: loadTimeout });
 
-    const newPagePromise = ctx.waitForEvent('page', { timeout: 5000 }).catch(() => null);
-    await createButton.click();
-    const openedPage = await newPagePromise;
-    const page = openedPage || managerPage;
-    if (openedPage) await managerPage.close().catch(() => {});
-    await page.waitForLoadState('domcontentloaded').catch(() => {});
-    await page.locator('input[placeholder="请输入标题"]').first()
-      .waitFor({ state: 'visible', timeout: 20000 });
-    await page.locator('.ProseMirror:visible').first()
-      .waitFor({ state: 'visible', timeout: 20000 });
+    if (managerRoute) {
+      // 管理页没有标题输入框；直接等待“新建章节”。
+      this.chapterManagerUrl = upload.href;
+    } else {
+      // 兼容已有章节编辑页地址，但始终返回管理页新建，避免覆盖正文。
+      await managerPage.locator('input[placeholder="请输入标题"]').first()
+        .waitFor({ state: 'visible', timeout: loadTimeout });
+      await this.dismissInfoDialogs(managerPage);
+      const bookName = (await managerPage.locator('.publish-maintain-volume .font1 span').first()
+        .innerText().catch(() => '')).trim();
+      if (!bookName) {
+        await managerPage.close().catch(() => {});
+        throw new Error('无法从章节编辑页识别书名，请改填该作品的章节管理页网址。');
+      }
+      this.chapterManagerUrl = `${upload.origin}/main/writer/chapter-manage/${bookId}&${encodeURIComponent(bookName)}?type=1`;
+      await managerPage.goto(this.chapterManagerUrl, { waitUntil: 'domcontentloaded', timeout: loadTimeout });
+    }
+    await this.dismissInfoDialogs(managerPage);
+    const createButton = managerPage.getByRole('button', { name: /^新建章节$/ }).first();
+    try {
+      await createButton.waitFor({ state: 'visible', timeout: loadTimeout });
+    } catch {
+      throw new Error(`未找到“新建章节”按钮，请确认助手浏览器已登录且进入了该作品的章节管理页。当前页面：${managerPage.url()}`);
+    }
+
+    const chapterPath = /^\/main\/writer\/([^/]+)\/publish\/([^/]+)\/?$/;
+    const isChapterUrl = (url) => url.origin === upload.origin && chapterPath.test(url.pathname);
+    const navigation = { waitUntil: 'domcontentloaded', timeout: loadTimeout };
+    const deadline = Date.now() + loadTimeout;
+    let page;
+    let openedPage;
+    try {
+      this.log('已找到“新建章节”，正在等待番茄打开编辑页（最多 60 秒）…');
+      [page] = await Promise.all([
+        Promise.any([
+          managerPage.waitForURL(isChapterUrl, navigation).then(() => managerPage),
+          managerPage.waitForEvent('popup', { timeout: loadTimeout }).then(async (tab) => {
+            openedPage = tab;
+            await tab.waitForURL(isChapterUrl, { ...navigation, timeout: Math.max(1, deadline - Date.now()) });
+            return tab;
+          }),
+        ]),
+        createButton.click({ timeout: loadTimeout }),
+      ]);
+    } catch (error) {
+      if (error instanceof AggregateError || error.name === 'TimeoutError') {
+        throw new Error(`等待新建章节编辑页超时。当前页面：${openedPage?.url() || managerPage.url()}。请核对后台是否已有草稿后再重试。`);
+      }
+      throw error;
+    }
+    if (page !== managerPage) await managerPage.close().catch(() => {});
+    try {
+      await Promise.all([
+        page.locator('input[placeholder="请输入标题"]').first().waitFor({ state: 'visible', timeout: loadTimeout }),
+        page.locator('.ProseMirror:visible').first().waitFor({ state: 'visible', timeout: loadTimeout }),
+      ]);
+    } catch {
+      throw new Error(`已打开新建章节编辑页，但 60 秒内未加载出标题或正文输入框。当前页面：${page.url()}`);
+    }
     await page.waitForTimeout(1200);
     await this.dismissInfoDialogs(page);
 
     const existingTitle = (await page.locator('input[placeholder="请输入标题"]').first().inputValue()).trim();
     const rawExistingContent = (await page.locator('.ProseMirror:visible').first().innerText()).trim();
-    const existingContent = /^请输入正文[。.!！]?$/.test(rawExistingContent) ? '' : rawExistingContent;
+    // 新建页的 AI 灵感提示也会进入 innerText。只排除完整提示，不能按关键词
+    // 或子串删除，否则“提示 + 真实正文”也可能被误判为空白。
+    const compactContent = rawExistingContent.replace(/\s+/g, '');
+    const isEmptyPrompt = /^请输入正文[。.!！]?$/.test(compactContent)
+      || compactContent === '开新书没思路？试试AI开书灵感，帮你生成大纲';
+    const existingContent = isEmptyPrompt ? '' : rawExistingContent;
     const initial = {
       url: page.url(),
       chapterNumber: (await page.locator('input.serial-input').first().inputValue().catch(() => '')).trim(),
@@ -462,18 +555,18 @@ export class UploadEngine extends EventEmitter {
       contentLength: existingContent.length,
       contentStart: existingContent.slice(0, 300),
     };
-    if (inspectOnly) return { page, initial };
-    const newRoute = page.url().match(/\/main\/writer\/([^/]+)\/publish\/([^/?]+)/);
-    const configuredRoute = cfg.uploadUrl.match(/\/main\/writer\/([^/]+)\/publish\/([^/?]+)/);
-    const openedItemId = newRoute?.[2] || '';
-    const configuredItemId = configuredRoute?.[2] || '';
-    if (!openedItemId || openedItemId === configuredItemId) {
+    const currentUrl = new URL(page.url());
+    const newRoute = currentUrl.pathname.match(chapterPath);
+    const configuredItemId = upload.pathname.match(chapterPath)?.[2];
+    if (!isChapterUrl(currentUrl) || newRoute?.[1] !== bookId
+      || newRoute?.[2] === configuredItemId || currentUrl.searchParams.get('enter_from') === 'modifydraft') {
       await page.close().catch(() => {});
       throw new Error('“新建章节”没有生成新的章节页面，已停止以防覆盖已有章节。');
     }
+    if (inspectOnly) return { page, initial };
     if (existingTitle || existingContent) {
-      await page.close().catch(() => {});
-      throw new Error('点击“新建章节”后页面中已有真实标题或正文，已停止以防覆盖。');
+      // 保留现场供用户核对，避免报错后只剩空白标签页。
+      throw new Error(`点击“新建章节”后页面中已有真实标题或正文，已停止以防覆盖。标题：${JSON.stringify(existingTitle)}；正文 ${existingContent.length} 字，开头：${JSON.stringify(existingContent.slice(0, 80))}。编辑页已保留，请核对。`);
     }
     return page;
   }
@@ -603,6 +696,8 @@ export class UploadEngine extends EventEmitter {
     const ctx = await this.getBrowserContext(cfg, { headless: false });
     const existingPages = new Set(ctx.pages());
     const page = await this.openFreshChapterPage(ctx, cfg);
+    let onPopup;
+    const popup = new Promise((resolve) => { onPopup = resolve; });
     try {
       const chapterNumber = page.locator('input.serial-input').first();
       const title = page.locator('input[placeholder="请输入标题"]').first();
@@ -620,13 +715,9 @@ export class UploadEngine extends EventEmitter {
       await editor.press('Backspace');
       await page.keyboard.insertText(normalizeEditorContent(source.content));
       await editor.press('Tab');
-      await page.waitForTimeout(1200);
-      const next = page.locator('button.publish-button').first();
-      await next.waitFor({ state: 'visible', timeout: 15000 });
-      if (await next.isDisabled()) throw new Error('填写章节后“下一步”仍不可用。');
-      const newPagePromise = ctx.waitForEvent('page', { timeout: 3000 }).catch(() => null);
-      await next.click();
-      const openedPage = await newPagePromise;
+      page.once('popup', onPopup);
+      await this.clickPublishNext(page);
+      const openedPage = await Promise.race([popup, page.waitForTimeout(3000).then(() => null, () => null)]);
       const targetPage = openedPage || (page.isClosed() ? ctx.pages().at(-1) : page);
       if (!targetPage) throw new Error('点击下一步后未找到发布设置页面。');
       await targetPage.waitForLoadState('domcontentloaded').catch(() => {});
@@ -634,6 +725,7 @@ export class UploadEngine extends EventEmitter {
       const result = await this.configurePublishDialog(targetPage, item, { confirmPublish: false });
       return { ...result, expectedDate: item.date, expectedTime: item.time, confirmed: false };
     } finally {
+      page.off('popup', onPopup);
       for (const candidate of ctx.pages()) {
         if (!existingPages.has(candidate)) await candidate.close().catch(() => {});
       }
@@ -747,23 +839,20 @@ export class UploadEngine extends EventEmitter {
         item.content = source.content;
     }
 
-    const state = loadState();
-    const loggedChapterNumbers = (state.log || [])
-      .map((entry) => Number(splitChapterTitle(entry.title).number))
-      .filter(Number.isFinite);
-    const completedChapters = new Set((state.completedChapters || loggedChapterNumbers).map(Number));
-    const skippedChapters = new Set((state.skippedChapters || []).map(Number));
-    const chapterNumberOf = (item) => Number(splitChapterTitle(item.title).number);
-    const isCompleted = (item) => completedChapters.has(chapterNumberOf(item));
-    const isSkipped = (item) => skippedChapters.has(Number(splitChapterTitle(item.title).number));
-    const skippedCount = schedule.filter(isSkipped).length;
-    let completedCount = schedule.filter((item) => isCompleted(item) && !isSkipped(item)).length;
-    const todo = schedule.map((s, i) => ({ i, s })).filter(({ s }) => !isCompleted(s) && !isSkipped(s));
+    const rootState = loadState();
+    const state = getBookProgress(rootState, cfg);
+    const completedChapters = new Set((state.completedChapters || []).map(Number));
+    const plan = markScheduleProgress(schedule, state);
+    const skippedCount = plan.filter((item) => item.status === 'skipped').length;
+    let completedCount = plan.filter((item) => item.status === 'completed').length;
+    const todo = plan.map((s, i) => ({ i, s })).filter(({ s }) => s.status === 'pending');
 
     this.progress = { total: schedule.length - skippedCount, done: completedCount, currentTitle: '' };
     this.emitStatus();
     this.log(`📖 共 ${schedule.length} 章，跳过 ${skippedCount} 章，已完成 ${completedCount} 章，待上传 ${todo.length} 章。`);
 
+    if (!todo.length) { this.log('当前作品没有待上传章节。'); return; }
+    this.log(`本次将上传：${todo[0].s.title}`);
     const ctx = await this.getBrowserContext(cfg, { headless: !!cfg.headless });
     let page = null;
     let uploadedThisRun = 0;
@@ -776,7 +865,7 @@ export class UploadEngine extends EventEmitter {
         this.progress.currentTitle = s.title;
         this.progress.done = completedCount;
         this.emitStatus();
-        this.log(`\n[${i + 1}/${schedule.length}] ${s.title}  → 定时 ${s.date} ${s.time}`);
+        this.log(`\n[${i + 1}/${schedule.length}] ${s.title}  → ${s.publishMode === 'scheduled' ? `定时 ${s.date} ${s.time}` : '当天直接提交'}`);
 
         await page.locator(sel.titleInput).first().waitFor({ state: 'visible', timeout: 20000 });
         await page.locator('.ProseMirror:visible').first().waitFor({ state: 'visible', timeout: 20000 });
@@ -824,12 +913,7 @@ export class UploadEngine extends EventEmitter {
           throw new Error(`正文填写失败：原文 ${s.content.length} 字，页面实际只有 ${actualContent.length} 字`);
         }
 
-        const nextButton = page.locator('button.publish-button').first();
-        await nextButton.waitFor({ state: 'visible', timeout: 10000 });
-        const disabled = await nextButton.isDisabled();
-        if (disabled) throw new Error('标题和正文已填入，但“下一步”按钮仍不可用，请检查页面上的红色校验提示。');
-
-        await nextButton.click();
+        await this.clickPublishNext(page);
         const publishPage = page.isClosed() ? ctx.pages().at(-1) : page;
         if (!publishPage) throw new Error('点击下一步后未找到发布设置页面。');
         await publishPage.waitForTimeout(800);
@@ -842,11 +926,11 @@ export class UploadEngine extends EventEmitter {
         state.completedChapters = [...completedChapters].sort((a, b) => a - b);
         // 旧版 done 保存的是排期数组下标，修改起始章节后会错套进度；保留空数组仅兼容旧界面。
         state.done = [];
-        (state.log = state.log || []).push({ at: new Date().toISOString(), title: s.title, date: s.date, time: s.time });
-        saveState(state);
+        (state.log = state.log || []).push({ at: new Date().toISOString(), title: s.title, publishMode: s.publishMode, date: s.date, time: s.time });
+        saveState(rootState);
         this.progress.done = completedCount;
         this.emitStatus();
-        this.log(`  ✔ 已设置定时发布：${s.date} ${s.time}`);
+        this.log(s.publishMode === 'scheduled' ? `  ✔ 已设置定时发布：${s.date} ${s.time}` : '  ✔ 已直接提交，请在后台核对审核和发布状态');
         uploadedThisRun++;
 
         await page.waitForTimeout((cfg.uploadDelaySeconds || 4) * 1000);
@@ -857,9 +941,9 @@ export class UploadEngine extends EventEmitter {
           break;
         }
       }
-      this.log('\n🏁 本轮上传完成！请到番茄作家后台「定时发布/草稿箱」核对。');
+      this.log('\n🏁 本轮上传完成！请到番茄作家后台「章节管理」核对。');
     } catch (e) {
-      saveState(state);
+      saveState(rootState);
       this.log('❌ 出错：' + e.message);
       this.log(`  进度已保存（已完成 ${completedCount} 章）。修复问题后重新点「开始上传」即可断点续传。`);
     } finally {

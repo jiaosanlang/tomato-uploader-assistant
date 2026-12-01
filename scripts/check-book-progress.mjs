@@ -1,0 +1,27 @@
+import assert from 'node:assert/strict';
+import { getBookProgress, bookProgressKey, markScheduleProgress } from '../progress.js';
+import { computeSchedule } from '../schedule.js';
+import { cleanChapterTitle } from '../chapter-title.js';
+
+const config = (id) => ({ uploadUrl: `https://fanqienovel.com/main/writer/chapter-manage/${id}&书名?type=1`, startChapter: 62 });
+const book = { volumes: [{ name: '卷一', chapters: [61, 62, 63, 92].map((n) => ({ title: `第${n}章_标题`, chars: 2000 })) }] };
+const legacy = { completedChapters: [63, 92], skippedChapters: [62], log: [{ title: '第62章 另一部书' }] };
+const legacyBefore = JSON.stringify(legacy);
+const a = getBookProgress(legacy, config(123));
+let plan = markScheduleProgress(computeSchedule(book, config(123)), a);
+assert.equal(plan.find((c) => c.status === 'pending').title, '第62章 标题');
+a.completedChapters.push(62, 92);
+plan = markScheduleProgress(computeSchedule(book, config(123)), a);
+assert.equal(plan.find((c) => c.status === 'pending').title, '第63章 标题');
+assert.equal(plan.find((c) => c.title.startsWith('第92章')).status, 'completed');
+const b = getBookProgress(legacy, config(456));
+assert.equal(markScheduleProgress(computeSchedule(book, config(456)), b)[0].status, 'pending');
+assert.equal(getBookProgress(legacy, config(123)), a);
+assert.deepEqual(JSON.parse(legacyBefore), { completedChapters: legacy.completedChapters, skippedChapters: legacy.skippedChapters, log: legacy.log });
+assert.equal(bookProgressKey({ uploadUrl: 'https://writer.fanqienovel.com/main/writer/123/publish/999' }), bookProgressKey(config(123)));
+assert.throws(() => bookProgressKey({ uploadUrl: 'https://example.com/main/writer/123/publish/999' }));
+assert.equal(cleanChapterTitle('第60章_官身'), '第60章 官身');
+assert.equal(cleanChapterTitle('第６０章＿官身'), '第６０章 官身');
+assert.equal(cleanChapterTitle('第60章 名字_保留'), '第60章 名字_保留');
+assert.equal(cleanChapterTitle('第60章 正常标题'), '第60章 正常标题');
+console.log('PASS: legacy isolation, cross-book isolation, resume order, entry URL identity, chapter title separators.');

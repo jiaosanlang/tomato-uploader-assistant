@@ -18,7 +18,7 @@
     const editor = first(['.ProseMirror[contenteditable="true"]', '[contenteditable="true"]', 'textarea']);
     if (!title || !editor) return { ok: false, error: '当前页面没有识别到标题输入框或正文编辑器。', inspection: inspect() };
     if (serial && chapter.number) setValue(serial, chapter.number);
-    const cleanTitle = String(chapter.title || '').replace(/^第\s*([0-9０-９一二三四五六七八九十百千万零〇两]+)\s*[章节回]\s*/, '').trim();
+    const cleanTitle = String(chapter.title || '').replace(/^第\s*([0-9０-９一二三四五六七八九十百千万零〇两]+)\s*[章节回]\s*/, '').replace(/^[_＿]+\s*/, '').trim();
     setValue(title, cleanTitle);
     if (editor.isContentEditable) {
       editor.focus();

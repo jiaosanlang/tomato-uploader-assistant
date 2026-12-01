@@ -37,3 +37,5 @@ th { background: #fafbfc; font-weight: 600; color: #555; }
 @media (max-width: 760px) {
   .path-picker { align-items: stretch; flex-direction: column; }
 }
+
+[hidden]{display:none!important}select{font:inherit;padding:9px;border:1px solid #ccc;border-radius:6px;background:#fff;color:#222}
